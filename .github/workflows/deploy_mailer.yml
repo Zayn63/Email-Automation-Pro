@@ -2,9 +2,11 @@ name: Run Email Sequence
 
 on:
   schedule:
-    - cron: "*/15 * * * *"    # wakes up every 15 minutes (free on a public repo).
-                              # The script itself only sends inside start_time-end_time
-                              # on the days set in settings.json, so you never edit this.
+    - cron: "17 8-16 * * *"   # tries at :17 every hour, 12:17-20:17 Dubai time (08-16 UTC).
+                              # GitHub often skips or delays scheduled runs, so we try often.
+                              # ONE run inside your window is enough: it keeps sending for hours.
+                              # The script only sends inside start_time-end_time (settings.json).
+                              # If you move the window outside 12:17-20:17 Dubai, change 8-16 here.
   workflow_dispatch:           # manual "Run workflow" button (sends right away)
     inputs:
       dry_run:
@@ -28,6 +30,8 @@ jobs:
     steps:
       - name: Checkout repository code
         uses: actions/checkout@v4
+        with:
+          ref: main            # ALWAYS the newest files, even if this run waited in the queue
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -50,5 +54,16 @@ jobs:
         run: |
           git config user.name "mailer-bot"
           git config user.email "mailer-bot@users.noreply.github.com"
-          git add state.csv
-          git diff --cached --quiet || (git commit -m "Update send state [skip ci]" && git pull --rebase && git push)
+          [ -f state.csv ] || { echo "no state.csv to save"; exit 0; }
+          cp state.csv /tmp/our_state.csv
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            python mailer.py --merge-state /tmp/our_state.csv
+            git add state.csv
+            if git diff --cached --quiet; then echo "state.csv already up to date"; exit 0; fi
+            git commit -m "Update send state [skip ci]"
+            if git push origin HEAD:main; then echo "state.csv saved"; exit 0; fi
+            echo "push failed (attempt $attempt) - retrying"; sleep 5
+          done
+          echo "::error::Could not save state.csv after 5 attempts"; exit 1
