@@ -128,6 +128,7 @@ DAY_OFFSETS = []            # filled in automatically from the number of day fil
 
 MAX_RUN_MINUTES = 330       # stop before GitHub's 6-hour job limit
 MAX_CONSECUTIVE_FAILURES = 5
+RECONNECT_SECONDS = 900    # open a fresh Gmail connection every 15 min (Gmail expires long sessions)
 
 DRY_RUN = os.environ.get("DRY_RUN", "") == "1"      # DRY_RUN=1 -> preview only
 
@@ -411,7 +412,7 @@ def load_state():
 def save_state(state):
     tmp = STATE_FILE + ".tmp"
     with open(tmp, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=STATE_FIELDS)
+        w = csv.DictWriter(f, fieldnames=STATE_FIELDS, lineterminator="\n")
         w.writeheader()
         for row in state.values():
             w.writerow({k: row.get(k, "") for k in STATE_FIELDS})
@@ -481,8 +482,12 @@ def is_due(row, today):
 
 def build_queue(state, today, slots):
     due = [r for r in state.values() if is_due(r, today)]
-    followups = sorted([r for r in due if int(r["steps_sent"]) > 0],
-                       key=lambda r: -int(r["steps_sent"]))   # finish sequences first
+    def due_date(r):    # the day this lead's next email was supposed to go out
+        n = int(r["steps_sent"])
+        return date.fromisoformat(r["first_sent_date"]) + timedelta(days=DAY_OFFSETS[n])
+
+    # most overdue first, so a lead that slipped a day is served BEFORE the others
+    followups = sorted([r for r in due if int(r["steps_sent"]) > 0], key=due_date)
     fresh = [r for r in due if int(r["steps_sent"]) == 0]      # CSV order
     return (followups + fresh)[:max(slots, 0)], len(followups), len(fresh)
 
@@ -625,6 +630,7 @@ def main():
     logo_bytes = load_logo()
     started = time.time()
     server = None
+    server_started = 0.0
     sent = failures = 0
 
     for i, row in enumerate(queue):
@@ -651,14 +657,26 @@ def main():
         try:
             for attempt in (1, 2):
                 try:
+                    if server is not None and time.time() - server_started > RECONNECT_SECONDS:
+                        try:
+                            server.quit()
+                        except Exception:
+                            pass
+                        server = None
                     if server is None:
                         server = connect_smtp()
+                        server_started = time.time()
                     server.sendmail(SENDER_EMAIL, row["email"], msg.as_string())
                     break
                 except smtplib.SMTPServerDisconnected:
                     server = None
                     if attempt == 2:
                         raise
+                except smtplib.SMTPResponseException as e:
+                    if e.smtp_code == 421 and attempt == 1:
+                        server = None            # "connection expired": reconnect, try once more
+                        continue
+                    raise
             sent += 1
             failures = 0
             row["steps_sent"] = str(step + 1)
@@ -702,6 +720,43 @@ def main():
     summary(state)
 
 
+def _read_state_file(path):
+    rows = {}
+    if os.path.exists(path):
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            for row in csv.DictReader(f):
+                if row.get("email"):
+                    rows[row["email"].lower()] = row
+    return rows
+
+
+def merge_state(other_path):
+    """Merge another copy of state.csv INTO the current one, row by row.
+    The row with more progress wins; a stop status (replied/bounced/...) is never lost.
+    Used by the workflow so two copies of state.csv can never conflict."""
+    mine = _read_state_file(STATE_FILE)
+    other = _read_state_file(other_path)
+    for addr, row in other.items():
+        if addr not in mine:
+            mine[addr] = row
+            continue
+        a, b = mine[addr], row
+
+        def rank(r):
+            return (int(r.get("steps_sent") or 0), r.get("last_sent_date") or "")
+
+        winner, loser = (a, b) if rank(a) >= rank(b) else (b, a)
+        winner = dict(winner)
+        if winner.get("status") in ("active", "done", "") and loser.get("status") not in ("active", "done", ""):
+            winner["status"] = loser["status"]
+            winner["note"] = loser.get("note", "")
+        if not winner.get("data") and loser.get("data"):
+            winner["data"] = loser["data"]
+        mine[addr] = winner
+    save_state(mine)
+    print(f"[*] state.csv merged: {len(mine)} leads in total.", flush=True)
+
+
 def summary(state):
     counts = {}
     for r in state.values():
@@ -719,4 +774,7 @@ def summary(state):
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--merge-state":
+        merge_state(sys.argv[2])
+    else:
+        main()
