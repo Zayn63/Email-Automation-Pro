@@ -1,9 +1,13 @@
-Subject: one question about {Restaurant_Name}
+Subject: content plus ads
 
-Hi {Restaurant_Name} team,
+Hi there,
 
-One quick question: who handles your marketing right now, and is bringing in more direct bookings something you're looking at this quarter?
+Posts and ads work best when they're working together.
 
-A one-line answer is plenty. It helps me work out whether what we do is relevant to you at all.
+Strong content gives advertising something worth engaging with. Paid campaigns help that content reach relevant people who haven't discovered {Restaurant_Name} yet.
+
+At BTG, we bring social media management and performance marketing together, keeping the brand message, creative direction and customer journey consistent.
+
+Would you be open to exploring what that approach could look like for {Restaurant_Name}?
 
 {Sender_Name}
